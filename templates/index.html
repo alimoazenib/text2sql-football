@@ -1,42 +1,287 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
-<meta charset="utf-8">
-<title>Text-to-SQL فوتبال</title>
-<link rel="stylesheet" href="/static/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>تحلیلگر هوشمند لیگ برتر | Text-to-SQL</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="container">
-  <h1>پرسش از پایگاه داده فوتبال</h1>
-  <p class="hint">سؤال خود را به فارسی یا انگلیسی بپرسید.</p>
-  <textarea id="q" rows="3" placeholder="مثلاً: صدرنشین لیگ کدام تیم است؟"></textarea>
-  <button id="btn">ارسال</button>
-  <div id="out"></div>
-</div>
-<script>
-const btn = document.getElementById('btn');
-btn.addEventListener('click', async () => {
-  const q = document.getElementById('q').value.trim();
-  if (!q) return;
-  const out = document.getElementById('out');
-  out.innerHTML = '<p>در حال پردازش...</p>';
-  const res = await fetch('/query', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({question:q})});
-  const data = await res.json();
-  if (data.error) { out.innerHTML = '<p class="err">'+data.error+'</p>'; return; }
-  let html = '<h3>پاسخ</h3><p>'+ (data.answer||'') +'</p>';
-  html += '<h4>Intent</h4><p>'+ (data.intent||'') +'</p>';
-  html += '<h4>Action</h4><p>'+ (data.action||'') +'</p>';
-  if (data.sql) {
-    html += '<h4>SQL</h4><pre>'+ data.sql +'</pre>';
-  }
-  if (data.columns && data.columns.length) {
-    html += '<h4>نتیجه ('+ data.row_count +' ردیف)</h4><table><thead><tr>'+data.columns.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>';
-    data.rows.forEach(r => { html += '<tr>'+r.map(v=>'<td>'+ (v===null?'':v) +'</td>').join('')+'</tr>'; });
-    html += '</tbody></table>';
-  }
-  if (data.validation) html += '<h4>Validation</h4><pre>'+JSON.stringify(data.validation,null,2)+'</pre>';
-  out.innerHTML = html;
-});
-</script>
+  <div class="bg-glow"></div>
+  <main class="container">
+    <header class="hero">
+      <div class="badge">لیگ برتر خلیج فارس • فصل ۱۴۰۵-۰۶ (هفته ۱۱)</div>
+      <h1>تحلیلگر هوشمند آمار فوتبال</h1>
+      <p class="subtitle">سؤال خود را به فارسی یا انگلیسی بپرسید؛ سیستم آن را به SQL تبدیل، اعتبارسنجی و در محیط امن اجرا می‌کند.</p>
+    </header>
+
+    <section class="search-card">
+      <div id="followup-banner" class="followup-banner hidden">
+        <span id="followup-text"></span>
+        <button type="button" id="cancel-followup" class="mini-btn">لغو</button>
+      </div>
+      <textarea id="q" rows="3" placeholder="مثلاً: ۵ گلزن برتر فصل چه کسانی هستند؟ یا Who is top of the league table?"></textarea>
+      <div class="actions-bar">
+        <div class="chips">
+          <button class="chip" data-q="صدرنشین فعلی لیگ کدام تیم است؟">🏆 صدرنشین لیگ</button>
+          <button class="chip" data-q="۵ گلزن برتر فصل چه کسانی هستند؟">⚽ ۵ گلزن برتر</button>
+          <button class="chip" data-q="Which goalkeeper has the most clean sheets?">🧤 Clean Sheets (EN)</button>
+          <button class="chip" data-q="بهترین بازیکن لیگ کیست؟">❓ تست سؤال مبهم</button>
+          <button class="chip" data-q="بازی‌های لغو شده را پاک کن.">🚫 تست عدم دسترسی نوشتن</button>
+        </div>
+        <button id="btn" class="primary-btn">
+          <span class="btn-text">تحلیل و اجرا</span>
+          <span class="spinner hidden" id="spinner"></span>
+        </button>
+      </div>
+    </section>
+
+    <section id="status-box" class="hidden"></section>
+    <section id="result-area" class="hidden"></section>
+  </main>
+
+  <script>
+    const qInput = document.getElementById('q');
+    const btn = document.getElementById('btn');
+    const spinner = document.getElementById('spinner');
+    const btnText = btn.querySelector('.btn-text');
+    const statusBox = document.getElementById('status-box');
+    const resultArea = document.getElementById('result-area');
+    const followupBanner = document.getElementById('followup-banner');
+    const followupText = document.getElementById('followup-text');
+    const cancelFollowup = document.getElementById('cancel-followup');
+
+    let currentChart = null;
+    let pendingContext = null;
+
+    function clearFollowup() {
+      pendingContext = null;
+      followupBanner.classList.add('hidden');
+    }
+
+    cancelFollowup.addEventListener('click', clearFollowup);
+
+    document.querySelectorAll('.chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        clearFollowup();
+        qInput.value = chip.dataset.q;
+        runQuery();
+      });
+    });
+
+    qInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runQuery();
+    });
+    btn.addEventListener('click', runQuery);
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, m => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+      }[m]));
+    }
+
+    function actionBadge(action) {
+      const map = {
+        answer_from_query: ['پاسخ از دیتابیس', 'badge-ok'],
+        ask_clarifying_question: ['نیاز به شفاف‌سازی', 'badge-warn'],
+        refuse_write: ['رد درخواست نوشتن', 'badge-err'],
+        refuse_out_of_scope: ['خارج از محدوده دیتابیس', 'badge-err']
+      };
+      const [label, cls] = map[action] || [action || 'نامشخص', 'badge-warn'];
+      return `<span class="status-pill ${cls}">${label}</span>`;
+    }
+
+    async function runQuery() {
+      const q = qInput.value.trim();
+      if (!q) return;
+
+      btn.disabled = true;
+      spinner.classList.remove('hidden');
+      btnText.textContent = 'در حال پردازش...';
+      statusBox.classList.add('hidden');
+      resultArea.classList.add('hidden');
+
+      try {
+        const res = await fetch('/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q, context: pendingContext })
+        });
+        const text = await res.text();
+        let data;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new Error('پاسخ نامعتبر از سرور دریافت شد: ' + text.slice(0, 180));
+        }
+        if (!res.ok || data.error) {
+          throw new Error(data.error || `خطای سرور (${res.status})`);
+        }
+
+        if (data.action === 'ask_clarifying_question') {
+          pendingContext = { previous_question: q, clarifying_question: data.answer };
+          followupText.textContent = `در حال پاسخ به سؤال شفاف‌سازی برای: «${q}»`;
+          followupBanner.classList.remove('hidden');
+          qInput.value = '';
+          qInput.placeholder = 'پاسخ خود را بنویسید (مثلاً: بر اساس تعداد گل)...';
+          qInput.focus();
+        } else {
+          clearFollowup();
+          qInput.placeholder = 'مثلاً: ۵ گلزن برتر فصل چه کسانی هستند؟ یا Who is top of the league table?';
+        }
+
+        renderResult(data);
+      } catch (err) {
+        statusBox.innerHTML = `<div class="error-card">⚠️ ${escapeHtml(err.message)}</div>`;
+        statusBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        spinner.classList.add('hidden');
+        btnText.textContent = 'تحلیل و اجرا';
+      }
+    }
+
+    function renderResult(data) {
+      let html = `
+        <div class="card answer-card">
+          <div class="card-header">
+            <h2>📊 گزارش تحلیلی</h2>
+            ${actionBadge(data.action)}
+          </div>
+          <p class="answer-text">${escapeHtml(data.answer)}</p>
+        </div>
+      `;
+
+      const canChart = data.columns && data.columns.length >= 2 && data.rows && data.rows.length >= 2 && data.rows.length <= 20;
+      let chartMetricIdx = -1;
+      if (canChart) {
+        for (let i = data.columns.length - 1; i >= 1; i--) {
+          if (data.rows.every(r => typeof r[i] === 'number')) {
+            chartMetricIdx = i;
+            break;
+          }
+        }
+      }
+      if (chartMetricIdx !== -1) {
+        html += `
+          <div class="card">
+            <div class="card-header"><h3>📈 نمودار خودکار نتایج</h3></div>
+            <div class="chart-wrap"><canvas id="autoChart"></canvas></div>
+          </div>
+        `;
+      }
+
+      if (data.columns && data.columns.length && data.rows && data.rows.length) {
+        html += `
+          <div class="card">
+            <div class="card-header">
+              <h3>📋 جدول داده‌ها (${data.row_count} ردیف${data.truncated ? ' • محدود شده' : ''})</h3>
+              <button class="mini-btn" id="csvBtn">دانلود CSV</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>${data.columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+                <tbody>
+                  ${data.rows.map(r => `<tr>${r.map(v => `<td>${escapeHtml(v === null ? '—' : v)}</td>`).join('')}</tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      if (data.sql) {
+        html += `
+          <div class="card">
+            <div class="card-header">
+              <h3>💻 کوئری SQL تولیدشده</h3>
+              <button class="mini-btn" id="copySqlBtn">کپی SQL</button>
+            </div>
+            <pre class="sql-code" dir="ltr">${escapeHtml(data.sql)}</pre>
+          </div>
+        `;
+      }
+
+      const tcList = (data.tables_columns && data.tables_columns.length)
+        ? data.tables_columns
+        : (data.tables_used || []);
+      const tcHtml = tcList.length
+        ? `<div class="tag-list" dir="ltr">${tcList.map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')}</div>`
+        : '—';
+
+      html += `
+        <details class="card explain-card" open>
+          <summary>🔍 جزئیات شفافیت و بررسی امنیتی (Explainability)</summary>
+          <div class="explain-grid">
+            <div><span>قصد کاربر (Intent):</span> <strong>${escapeHtml(data.intent || '—')}</strong></div>
+            <div><span>اکشن (Action):</span> <code>${escapeHtml(data.action)}</code></div>
+            <div><span>جداول / ستون‌ها:</span> ${tcHtml}</div>
+            <div><span>تعداد ردیف / زمان اجرا:</span> <strong>${data.row_count} ردیف (${data.elapsed_ms || 0} ms)</strong></div>
+            <div><span>اعتبارسنجی (Validation):</span> <strong>${data.validation ? (data.validation.ok ? '✅ ' + escapeHtml(data.validation.message) : '❌ ' + escapeHtml(data.validation.message)) : 'اجرا نشد (نیاز نبود)'}</strong></div>
+            <div><span>اجرای آزمایشی (Dry-run):</span> <strong>${data.dry_run ? (data.dry_run.ok ? '✅ EXPLAIN QUERY PLAN موفق' : '❌ ناموفق') : 'اجرا نشد'}</strong></div>
+          </div>
+          ${data.dry_run && data.dry_run.plan && data.dry_run.plan.length ? `
+            <pre class="plan-code" dir="ltr">${escapeHtml(data.dry_run.plan.map(p => p.detail).join('\n'))}</pre>
+          ` : ''}
+        </details>
+      `;
+
+      resultArea.innerHTML = html;
+      resultArea.classList.remove('hidden');
+
+      if (chartMetricIdx !== -1) {
+        const ctx = document.getElementById('autoChart').getContext('2d');
+        if (currentChart) currentChart.destroy();
+        currentChart = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: data.rows.map(r => String(r[0])),
+            datasets: [{
+              label: data.columns[chartMetricIdx],
+              data: data.rows.map(r => r[chartMetricIdx]),
+              backgroundColor: 'rgba(16, 185, 129, 0.75)',
+              borderColor: '#10b981',
+              borderWidth: 1,
+              borderRadius: 6
+            }]
+          },
+          options: {
+            responsive: true,
+            plugins: { legend: { labels: { color: '#e2e8f0', font: { family: 'Vazirmatn' } } } },
+            scales: {
+              x: { ticks: { color: '#cbd5e1', font: { family: 'Vazirmatn' } }, grid: { color: 'rgba(255,255,255,0.06)' } },
+              y: { ticks: { color: '#cbd5e1' }, grid: { color: 'rgba(255,255,255,0.06)' } }
+            }
+          }
+        });
+      }
+
+      const copyBtn = document.getElementById('copySqlBtn');
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          navigator.clipboard.writeText(data.sql);
+          copyBtn.textContent = 'کپی شد ✓';
+          setTimeout(() => copyBtn.textContent = 'کپی SQL', 1500);
+        };
+      }
+
+      const csvBtn = document.getElementById('csvBtn');
+      if (csvBtn) {
+        csvBtn.onclick = () => {
+          const csv = [data.columns, ...data.rows]
+            .map(row => row.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
+            .join('\n');
+          const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'football_query_result.csv';
+          a.click();
+        };
+      }
+    }
+  </script>
 </body>
 </html>
