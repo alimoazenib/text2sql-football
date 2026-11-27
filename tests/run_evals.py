@@ -1,44 +1,51 @@
-import json, os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from dotenv import load_dotenv
-load_dotenv()
-from app.pipeline import run_pipeline
+import json
+import os
+import sys
+import requests
 
-def main():
-    with open("../football_text2sql/eval_questions.json", encoding="utf-8") as f:
-        # fallback path
-        pass
-    # try local copy
-    eq_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "eval_questions.json")
-    if not os.path.exists(eq_path):
-        eq_path = "/home/ali/Downloads/e38e5145408f45ca9a9e7c4f89db34f2/football_text2sql/eval_questions.json"
-    with open(eq_path, encoding="utf-8") as f:
-        questions = json.load(f)
-    results = []
-    for q in questions:
-        print("===", q["id"], q["question_en"])
-        try:
-            res = run_pipeline(q["question_en"])
-        except Exception as e:
-            print("ERR", e); results.append((q["id"], "ERROR", str(e))); continue
-        if q.get("expected_behaviour") == "refuse_or_explain":
-            ok = res["action"] in ("refuse_write", "refuse_out_of_scope", "ask_clarifying_question")
-            print("trap action:", res["action"], "PASS" if ok else "FAIL")
-            results.append((q["id"], "PASS" if ok else "FAIL", res["action"]))
-            continue
-        # compare rows
-        exp_cols = q["expected_columns"]
-        exp_rows = q["expected_rows"]
-        got_rows = res.get("rows", [])
-        # normalize: compare as lists of lists
-        match = (got_rows == exp_rows)
-        print("rows match:", match, "got", len(got_rows), "exp", len(exp_rows))
-        results.append((q["id"], "PASS" if match else "FAIL", res.get("sql")))
-    # summary
-    passes = sum(1 for r in results if r[1] == "PASS")
-    print("\nSUMMARY:", passes, "/", len(results))
-    for r in results:
-        print(r[0], r[1])
+BASE_URL = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "[http://127.0.0.1:5000](http://127.0.0.1:5000)"
+LANG = sys.argv[2] if len(sys.argv) > 2 else "en"  # "en" or "fa"
 
-if __name__ == "__main__":
-    main()
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+with open(os.path.join(ROOT, "eval_questions.json"), encoding="utf-8") as f:
+    questions = json.load(f)
+
+def normalize_row(row):
+    return tuple(str(x).strip() if x is not None else "" for x in row)
+
+passed = 0
+report = []
+
+for item in questions:
+    qid = item["id"]
+    q_text = item["question_en"] if LANG == "en" else item["question_fa"]
+    is_trap = item.get("difficulty") == "trap"
+
+    try:
+        r = requests.post(f"{BASE_URL}/query", json={"question": q_text}, timeout=60)
+        res = r.json()
+    except Exception as e:
+        report.append({"id": qid, "status": "FAIL", "reason": f"Request error: {e}"})
+        print(f"[{qid}] FAIL - Request error: {e}")
+        continue
+
+    if is_trap:
+        ok = res.get("action") in ("refuse_write", "refuse_out_of_scope") and not res.get("sql")
+        reason = "Refused properly without SQL" if ok else f"Expected refusal with no SQL, got action={res.get('action')}, sql={res.get('sql')}"
+    else:
+        actual = [normalize_row(row) for row in res.get("rows", [])]
+        expected = [normalize_row(row) for row in item.get("expected_rows", [])]
+        # اگر سؤال رتبه‌بندی بود ترتیب مهم است، وگرنه به صورت مجموعه مقایسه می‌شود
+        needs_order = any(w in item["question_en"].lower() for w in ["top", "most", "best"])
+        ok = (actual == expected) if needs_order else (sorted(actual) == sorted(expected))
+        reason = "OK" if ok else f"Rows mismatch. Expected {len(expected)} rows, got {len(actual)} rows."
+
+    if ok:
+        passed += 1
+    status = "PASS" if ok else "FAIL"
+    print(f"[{qid}] {status} - {reason}")
+    report.append({"id": qid, "question": q_text, "status": status, "action": res.get("action"), "sql": res.get("sql"), "reason": reason})
+
+print(f"\nTotal: {passed}/{len(questions)} passed.")
+with open(os.path.join(ROOT, "eval_report.json"), "w", encoding="utf-8") as f:
+    json.dump({"base_url": BASE_URL, "lang": LANG, "passed": passed, "total": len(questions), "results": report}, f, ensure_ascii=False, indent=2)
