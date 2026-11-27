@@ -6,45 +6,100 @@ API_KEY = os.environ.get("API_KEY") or os.environ.get("OPENAI_API_KEY", "")
 BASE_URL = os.environ.get("BASE_URL", "https://api.openai.com/v1").rstrip("/")
 MODEL = os.environ.get("MODEL", "gpt-4o-mini")
 
-SYSTEM_PROMPT = """You are a Text-to-SQL assistant for a football database (Iran Persian Gulf Pro League 2026-27).
-You must output ONLY a JSON object with keys:
+SQL_SYSTEM_PROMPT = """You are a Text-to-SQL assistant for a football database (Iran Persian Gulf Pro League 2026-27 / 1405-06).
+Output ONLY a valid JSON object with these exact keys:
 - action: one of "answer_from_query", "ask_clarifying_question", "refuse_write", "refuse_out_of_scope"
-- sql: a single read-only SELECT or WITH...SELECT statement, or null
-- intent: short description of what the user wants
-- clarifying_question: (only if ask_clarifying_question) one follow-up question in Persian
-- refusal_reason: (only if refuse) reason in Persian
+- sql: a single read-only SELECT or WITH...SELECT statement formatted cleanly across multiple lines, or null
+- intent: short description of what the user wants (in the user's language)
+- tables_columns: list of strings like ["table.column", ...] used in the SQL (empty list if sql is null)
+- clarifying_question: (only if action == "ask_clarifying_question") one concise follow-up question in the user's language
+- refusal_reason: (only if action in ["refuse_write", "refuse_out_of_scope"]) concise reason in the user's language
 
-Rules:
-- Never write to the database. Refuse writes with refuse_write.
-- If the question cannot be answered from the schema (e.g. fans, transfers, other seasons), use refuse_out_of_scope.
-- If ambiguous (e.g. "best player"), ask one clarifying question; do not choose a meaning.
-- A team plays home OR away. Use v_team_match or UNION/OR for team queries.
-- Scorer's club = goal.scorer_team_id, not goal.team_id. Exclude own goals for scorer charts.
-- Referee and stadium live on match.
-- Played matches = status='finished'. Standings also count 'awarded'.
-- Sending-off = card_type IN ('red','second_yellow').
-- Read semantic_model.md rules (provided).
-- Return only JSON, no markdown.
+Strict Rules:
+- Never write to the database. Refuse any write/delete/update/drop request with action="refuse_write" and sql=null.
+- If the question asks for data not in the schema (e.g. fans, transfers, market value, other seasons, club history), use action="refuse_out_of_scope" and sql=null.
+- If the question is genuinely ambiguous (e.g. "Who is the best player?" without specifying goals, minutes, or clean sheets), use action="ask_clarifying_question", sql=null, and ask ONE clarifying question without choosing a meaning.
+- Always select English team names (`team.name` or `v_standings.team`) in SQL results for consistency, even when the question is in Persian.
+- A team plays home OR away. Use `v_team_match` or check both `home_team_id` and `away_team_id`.
+- Scorer's club = `goal.scorer_team_id`, NOT `goal.team_id`. Exclude own goals (`is_own_goal = 0`) for top scorers.
+- Referee and stadium live on `match`, not on event tables.
+- Played matches = `status='finished'`. Standings (`v_standings`) also count `'awarded'`.
+- Sending-off = `card_type IN ('red','second_yellow')`.
+- Do not invent tables or columns. Follow semantic_model.md strictly.
+- Return ONLY raw JSON, no markdown fences.
 """
 
-def call_llm(question, semantic_model, schema):
+ANSWER_SYSTEM_PROMPT = """You are a football analyst writing a concise, clear report for a fan or analyst based ONLY on the SQL query results provided.
+Rules:
+- Answer in the same language as the user's question (Persian if Persian, English if English).
+- Use ONLY numbers, names, and dates present in the returned rows. NEVER invent or guess facts.
+- If answering in Persian, you may write English team names naturally in Persian (e.g. Persepolis -> پرسپولیس).
+- If rows are empty, state clearly that no matching records were found in the database.
+- Keep it concise (2 to 4 sentences max) and easy to read.
+"""
+
+def _post_chat(messages, temperature=0.1, json_mode=False):
     if not API_KEY:
-        raise RuntimeError("API_KEY not set")
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"SEMANTIC MODEL:\n{semantic_model}\n\nSCHEMA:\n{schema}\n\nQUESTION: {question}\n\nReturn JSON only."},
-    ]
+        raise RuntimeError("کلید API_KEY در فایل .env تنظیم نشده است.")
+    payload = {
+        "model": MODEL,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
     r = requests.post(
         f"{BASE_URL}/chat/completions",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={"model": MODEL, "messages": messages, "temperature": 0.1},
-        timeout=60,
+        json=payload,
+        timeout=45,
     )
     r.raise_for_status()
-    content = r.json()["choices"][0]["message"]["content"].strip()
-    # strip code fences if present
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+def call_llm(question, semantic_model, schema, context=None):
+    user_prompt = f"SEMANTIC MODEL:\n{semantic_model}\n\nSCHEMA:\n{schema}\n\n"
+    if context and context.get("previous_question") and context.get("clarifying_question"):
+        user_prompt += (
+            f"PREVIOUS QUESTION: {context['previous_question']}\n"
+            f"YOUR CLARIFYING QUESTION: {context['clarifying_question']}\n"
+            f"USER FOLLOW-UP ANSWER: {question}\n\n"
+            "Now combine the previous question with the user's follow-up answer and return JSON only."
+        )
+    else:
+        user_prompt += f"QUESTION: {question}\n\nReturn JSON only."
+
+    messages = [
+        {"role": "system", "content": SQL_SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+    try:
+        content = _post_chat(messages, temperature=0.1, json_mode=True)
+    except Exception:
+        content = _post_chat(messages, temperature=0.1, json_mode=False)
+
     if content.startswith("```"):
         content = content.strip("`").strip()
         if content.lower().startswith("json"):
             content = content[4:].strip()
     return json.loads(content)
+
+def generate_answer(question, sql, columns, rows):
+    if not rows:
+        return "هیچ داده‌ای مطابق با پرسش شما در پایگاه داده یافت نشد."
+    preview_rows = rows[:25]
+    messages = [
+        {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Question: {question}\n"
+                f"SQL: {sql}\n"
+                f"Columns: {columns}\n"
+                f"Total rows returned: {len(rows)}\n"
+                f"Rows (up to 25): {json.dumps(preview_rows, ensure_ascii=False)}"
+            ),
+        },
+    ]
+    return _post_chat(messages, temperature=0.2, json_mode=False)
