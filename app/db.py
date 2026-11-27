@@ -18,6 +18,8 @@ def get_conn():
     return sqlite3.connect(uri, uri=True, timeout=5)
 
 def validate_sql(sql):
+    if not sql or not isinstance(sql, str):
+        return False, "no sql provided"
     s = sql.strip()
     # remove trailing semicolon
     if s.endswith(";"):

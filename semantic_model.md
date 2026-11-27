@@ -100,7 +100,22 @@ Coach on the touchline for that team in that match. Several teams changed coach 
 6. Played matches = `status = 'finished'`. The standings also count `awarded`.
 7. A sending-off is `card_type IN ('red','second_yellow')`.
 
-## Known data quirks
+## Typical output columns (eval-aligned)
+- Top of league: team, played, points, goal_diff
+- Match score: round, match_date, home, away, home_goals, away_goals
+- Played count: played
+- Top scorers: player, team, goals
+- Red cards by team: team, reds
+- Yellow cards by referee: referee, yellows (LIMIT 3)
+- Best home record: team, home_points (LIMIT 3)
+- Penalties: awarded, scored
+- Own goals: match_id, scorer, scorer_team, benefited_team, minute, added_time
+- Coach changes: team, coach, first_round, last_round, matches
+- Clean sheets: goalkeeper, team, clean_sheets (LIMIT 5)
+- Late goals: team, late_goals (LIMIT 3)
+- Formations by coach: coach, team, formations (LIMIT 3)
+- Minutes played: player, team, minutes (LIMIT 5)
+- VAR decisions: decision, n
 - Player and coach names are Persian only; team names exist in both English and Persian.
 - 58 substitutes entered the pitch without being listed on the bench (source gap); they appear in `substitution` but not in `lineup`.
 - One player id (288406) has no name in the source and is stored as `(نامشخص)`.
