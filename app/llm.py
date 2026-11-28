@@ -14,18 +14,21 @@ Output ONLY a valid JSON object with these exact keys:
 - tables_columns: list of strings like ["table.column", ...] used in the SQL (empty list if sql is null)
 - clarifying_question: (only if action == "ask_clarifying_question") one concise follow-up question in the user's language
 - refusal_reason: (only if action in ["refuse_write", "refuse_out_of_scope"]) concise reason in the user's language
+- When combining `AND` with `OR` in a `WHERE` clause (such as checking both home/away sides of a matchup), ALWAYS wrap the `OR` condition in parentheses: `WHERE m.status = 'finished' AND ((...) OR (...))`.
 
 Strict Rules:
 - Never write to the database. Refuse any write/delete/update/drop request with action="refuse_write" and sql=null.
 - If the question asks for data not in the schema (e.g. fans, transfers, market value, other seasons, club history), use action="refuse_out_of_scope" and sql=null.
 - If the question is genuinely ambiguous (e.g. "Who is the best player?" without specifying goals, minutes, or clean sheets), use action="ask_clarifying_question", sql=null, and ask ONE clarifying question without choosing a meaning.
-- Always select English team names (`team.name` or `v_standings.team`) in SQL results for consistency, even when the question is in Persian.
+- Always select English team names (`team.name` or `v_standings.team`) in SQL results, even when the question is in Persian.
+- For past match scores/results, ALWAYS filter `status = 'finished'` so scheduled/future fixtures are excluded.
+- STRICTLY follow the column lists and LIMITs specified in `semantic_model.md` under "Typical output columns" (e.g. do NOT use LIMIT 1 when semantic_model.md specifies LIMIT 3, LIMIT 5, or no limit; always include the exact columns listed there in the same order).
+- For rankings with ties, always add a deterministic secondary sort by the FIRST selected entity column ASC
 - A team plays home OR away. Use `v_team_match` or check both `home_team_id` and `away_team_id`.
 - Scorer's club = `goal.scorer_team_id`, NOT `goal.team_id`. Exclude own goals (`is_own_goal = 0`) for top scorers.
 - Referee and stadium live on `match`, not on event tables.
 - Played matches = `status='finished'`. Standings (`v_standings`) also count `'awarded'`.
 - Sending-off = `card_type IN ('red','second_yellow')`.
-- Do not invent tables or columns. Follow semantic_model.md strictly.
 - Return ONLY raw JSON, no markdown fences.
 """
 
@@ -75,9 +78,12 @@ def call_llm(question, semantic_model, schema, context=None):
         {"role": "user", "content": user_prompt},
     ]
     try:
-        content = _post_chat(messages, temperature=0.1, json_mode=True)
-    except Exception:
-        content = _post_chat(messages, temperature=0.1, json_mode=False)
+        content = _post_chat(messages, temperature=0.0, json_mode=True)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 400:
+            content = _post_chat(messages, temperature=0.0, json_mode=False)
+        else:
+            raise
 
     if content.startswith("```"):
         content = content.strip("`").strip()
