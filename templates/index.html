@@ -23,7 +23,7 @@
         <span id="followup-text"></span>
         <button type="button" id="cancel-followup" class="mini-btn">لغو</button>
       </div>
-      <textarea id="q" rows="3" placeholder="مثلاً: ۵ گلزن برتر فصل چه کسانی هستند؟ یا"></textarea>
+      <textarea id="q" rows="3" placeholder="مثلاً: ۵ گلزن برتر فصل چه کسانی هستند؟"></textarea>
       <div class="actions-bar">
         <div class="chips">
           <button class="chip" data-q="صدرنشین فعلی لیگ کدام تیم است؟">🏆 صدرنشین لیگ</button>
@@ -73,7 +73,10 @@
     });
 
     qInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runQuery();
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        runQuery();
+      }
     });
     btn.addEventListener('click', runQuery);
 
@@ -214,16 +217,42 @@
 
       html += `
         <details class="card explain-card" open>
-          <summary>🔍 جزئیات شفافیت و بررسی امنیتی (Explainability)</summary>
-          <div class="explain-grid">
-            <div><span>قصد کاربر (Intent):</span> <strong>${escapeHtml(data.intent || '—')}</strong></div>
-            <div><span>اکشن (Action):</span> <code>${escapeHtml(data.action)}</code></div>
-            <div><span>جداول / ستون‌ها:</span> ${tcHtml}</div>
-            <div><span>تعداد ردیف / زمان اجرا:</span> <strong>${data.row_count} ردیف (${data.elapsed_ms || 0} ms)</strong></div>
-            <div><span>اعتبارسنجی (Validation):</span> <strong>${data.validation ? (data.validation.ok ? '✅ ' + escapeHtml(data.validation.message) : '❌ ' + escapeHtml(data.validation.message)) : 'اجرا نشد (نیاز نبود)'}</strong></div>
-            <div><span>اجرای آزمایشی (Dry-run):</span> <strong>${data.dry_run ? (data.dry_run.ok ? '✅ EXPLAIN QUERY PLAN موفق' : '❌ ناموفق') : 'اجرا نشد'}</strong></div>
-          </div>
-          ${data.dry_run && data.dry_run.plan && data.dry_run.plan.length ? `
+          <summary>🔍 جزئیات شفافیت و بررسی امنیتی</summary>
+          <dl class="explain-list">
+            <div class="explain-item">
+              <dt>قصد کاربر (Intent)</dt>
+              <dd>${escapeHtml(data.intent || '—')}</dd>
+            </div>
+            <div class="explain-item">
+              <dt>اکشن (Action)</dt>
+              <dd><code>${escapeHtml(data.action)}</code></dd>
+            </div>
+            <div class="explain-item">
+              <dt>جداول / ستون‌ها</dt>
+              <dd>${tcHtml}</dd>
+            </div>
+            <div class="explain-item">
+              <dt>تعداد ردیف / زمان اجرا</dt>
+              <dd>${data.row_count} ردیف (${data.elapsed_ms || 0} ms)</dd>
+            </div>
+            <div class="explain-item">
+              <dt>اعتبارسنجی (Validation)</dt>
+              <dd class="${data.validation?.ok ? 'status-ok' : 'status-err'}">
+                ${data.validation 
+                  ? (data.validation.ok ? '✅ ' : '❌ ') + escapeHtml(data.validation.message)
+                  : 'اجرا نشد (نیاز نبود)'}
+              </dd>
+            </div>
+            <div class="explain-item">
+              <dt>اجرای آزمایشی (Dry-run)</dt>
+              <dd class="${data.dry_run?.ok ? 'status-ok' : 'status-err'}">
+                ${data.dry_run 
+                  ? (data.dry_run.ok ? '✅ EXPLAIN QUERY PLAN موفق' : '❌ ناموفق')
+                  : 'اجرا نشد'}
+              </dd>
+            </div>
+          </dl>
+          ${data.dry_run?.plan?.length ? `
             <pre class="plan-code" dir="ltr">${escapeHtml(data.dry_run.plan.map(p => p.detail).join('\n'))}</pre>
           ` : ''}
         </details>
