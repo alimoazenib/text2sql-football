@@ -4,7 +4,7 @@ import sys
 import requests
 import time
 
-BASE_URL = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "[http://127.0.0.1:5000](http://127.0.0.1:5000)"
+BASE_URL = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:5000"
 LANG = sys.argv[2] if len(sys.argv) > 2 else "en"  # "en" or "fa"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
