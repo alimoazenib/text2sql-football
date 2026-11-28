@@ -100,8 +100,8 @@ Coach on the touchline for that team in that match. Several teams changed coach 
 6. Played matches = `status = 'finished'`. The standings also count `awarded`.
 7. A sending-off is `card_type IN ('red','second_yellow')`.
 
-## Typical output columns (eval-aligned)
-- Top of league: team, played, points, goal_diff
+## Typical output columns
+- Top of league: team, played, points, goal_diff (LIMIT 1)
 - Match score: round, match_date, home, away, home_goals, away_goals
 - Played count: played
 - Top scorers: player, team, goals
